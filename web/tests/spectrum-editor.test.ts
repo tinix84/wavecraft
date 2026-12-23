@@ -90,6 +90,9 @@ test('point edits, source drafts, restore and shared history invalidate every di
   get('spectrum-analyze').onclick({});get('redo').onclick({});assert.equal(get('spectrum-results').hidden,true);
   get('scenario-burst').onclick({});get('spectrum-analyze').onclick({});
   assert.match(get('spectrum-basis-info').textContent,/1 s/);assert.match(get('spectrum-summary').textContent,/0\.000004 A/);
+  assert.match(get('spectrum-basis-info').textContent,/Selected harmonics up to 40000000 Hz/);
+  (get('fft-log-x') as any).checked=true;get('fft-log-x').onchange({});
+  assert.ok(get('spectrum-plot').children.some(el=>el.textContent==='10 M'));
   const source=get('source').value;
   get('spectrum-basis').value='pattern';get('spectrum-basis').onchange({});get('spectrum-analyze').onclick({});
   assert.match(get('spectrum-basis-info').textContent,/0\.000001 s/);assert.match(get('spectrum-summary').textContent,/0\.4 A/);assert.equal(get('source').value,source);

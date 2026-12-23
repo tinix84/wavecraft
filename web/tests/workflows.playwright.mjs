@@ -72,6 +72,24 @@ for (const name of ['waveform.yaml', 'waveform.yml']) {
   });
 }
 
+test('burst spectrum reaches the pulse frequencies and its cursor follows them', async t => {
+  const page = await openEditor(t);
+  await page.click('.studio-samples summary');
+  await page.click('#scenario-burst');
+  await page.click('#studio-spectrum > summary');
+  await page.click('#spectrum-analyze');
+  const tick = page.locator('#spectrum-plot > text', { hasText: /^1 M$/ });
+  await tick.scrollIntoViewIfNeeded();
+  const target = await tick.boundingBox(), plot = await page.locator('#spectrum-plot').boundingBox();
+  const handle = await page.locator('[data-fft-cursor=B] rect').first().boundingBox();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x + target.width / 2, plot.y + plot.height / 2, { steps: 5 });
+  await page.mouse.up();
+  const order = Number((await page.locator('#fft-delta span').nth(1).textContent()).slice(1));
+  assert.ok(Math.abs(order - 1e6) < 5e4, 'Cursor B is on harmonic ' + order);
+});
+
 test('disk and example loaders produce identical tracking geometry and spectrum', async t => {
   const page = await openEditor(t);
   await page.click('.studio-samples summary');

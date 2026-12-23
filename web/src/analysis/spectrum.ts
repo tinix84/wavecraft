@@ -2,17 +2,17 @@ import { expandFinite } from '../semantic/evaluation.ts';
 import type { CompiledRepeat, CompiledWaveform, Point } from '../semantic/types.ts';
 
 export type SpectrumInput = { points: Point[]; durationS: number; periodic: boolean; unit: 'A' | 'V'; basisLabel: string };
-export type SpectrumOptions = { harmonicCount?: number; method?: 'auto' | 'fft' | 'pwl' };
+export type SpectrumOptions = { harmonicCount?: number; method?: 'auto' | 'fft' | 'pwl'; wideBand?: boolean };
 export type SpectrumBin = { index: number; frequencyHz: number; peak: number; rms: number; phaseRad: number };
 type Failure = { ok: false; diagnostics: string[] };
 export type SpectrumInputResult = { ok: true; input: SpectrumInput } | Failure;
 export type SpectrumResult = Failure | {
   ok: true; dc: number; totalRms: number; acRms: number; peakToPeak: number;
   bins: SpectrumBin[]; strongestAC: SpectrumBin | null; method: 'fft' | 'pwl'; sampleCount?: number;
-  analyzedMaxHz: number; unresolvedAcRms: number; durationS: number; unit: 'A' | 'V';
+  analyzedMaxHz: number; wideBandMaxHz?: number; unresolvedAcRms: number; durationS: number; unit: 'A' | 'V';
   basisLabel: string; warnings: string[];
 };
-const MAX_POINTS = 100_000, MAX_WORK = 4_000_000, MAX_SAMPLES = 65_536;
+const MAX_POINTS = 100_000, MAX_WORK = 4_000_000, MAX_SAMPLES = 65_536, MAX_WIDE_BINS = 8192;
 const fail = (message: string): Failure => ({ ok: false, diagnostics: [message] });
 
 function validate(input: SpectrumInput): string | undefined {
@@ -57,9 +57,9 @@ export function fftSpectrum(samples: readonly number[], durationS: number): Spec
   });
 }
 
-function exactBins(points: Point[], durationS: number, count: number, dc: number): SpectrumBin[] {
-  const bins: SpectrumBin[] = [{ index: 0, frequencyHz: 0, peak: Math.abs(dc), rms: Math.abs(dc), phaseRad: dc < 0 ? Math.PI : 0 }];
-  for (let k = 1; k <= count; k++) {
+function exactBins(points: Point[], durationS: number, orders: Iterable<number>, dc: number): SpectrumBin[] {
+  const bins: SpectrumBin[] = [];
+  for (const k of orders) {
     let re = 0, im = 0;
     for (let j = 1; j < points.length; j++) {
       const a = points[j - 1], b = points[j], fraction = (b[0] - a[0]) / durationS;
@@ -77,6 +77,28 @@ function exactBins(points: Point[], durationS: number, count: number, dc: number
     bins.push({ index: k, frequencyHz: k / durationS, peak, rms: peak / Math.SQRT2, phaseRad: Math.atan2(im, re) });
   }
   return bins;
+}
+
+// Consecutive harmonics of a long burst period can end far below the pulse frequencies.
+// Select further exact harmonic orders up to about one decade above the fastest edge corner, 1 / (pi * edge).
+function wideOrders(points: Point[], durationS: number, count: number, swing: number): { orders: number[]; coarse: boolean } {
+  let edge = Infinity, idle = 0;
+  for (let i = 1; i < points.length; i++) {
+    const span = points[i][0] - points[i - 1][0], change = Math.abs(points[i][1] - points[i - 1][1]);
+    if (change > swing * 0.01) edge = Math.min(edge, span);
+    if (change === 0) idle = Math.max(idle, span);
+  }
+  if (!Number.isFinite(edge) || count / durationS >= 1 / (Math.PI * edge)) return { orders: [], coarse: false };
+  const ceiling = Math.min(1e12, Math.round(4 * durationS / edge));
+  const budget = Math.min(MAX_WIDE_BINS, Math.floor(MAX_WORK / (points.length - 1)) - count);
+  if (budget < 2) return { orders: [], coarse: false };
+  // Spectral lobes are about 1 / (active time) wide. Eight orders per lobe keep their shape.
+  const lobeStep = Math.max(1, durationS / (durationS - idle) / 8);
+  for (let growth = 0; ; growth = growth ? growth * 1.5 : 1e-4) {
+    const orders: number[] = [];
+    for (let k = count + 1; k < ceiling && orders.length < budget; k += Math.max(1, Math.round(Math.max(Math.min(k * 0.02, lobeStep), k * growth)))) orders.push(k);
+    if (orders.length < budget) return { orders: [...orders, ceiling], coarse: growth > 0 };
+  }
 }
 
 export function analyzeSpectrum(input: SpectrumInput, options: SpectrumOptions = {}): SpectrumResult {
@@ -131,7 +153,8 @@ export function analyzeSpectrum(input: SpectrumInput, options: SpectrumOptions =
     bins = fftSpectrum(samples, durationS).slice(0, count + 1);
     bins[0] = { index: 0, frequencyHz: 0, peak: Math.abs(dc), rms: Math.abs(dc), phaseRad: dc < 0 ? Math.PI : 0 };
     warnings.push('FFT amplitudes are numerical estimates. Eight samples per shortest interval do not prove a band limit. DC and RMS use exact source integrals.');
-  } else bins = exactBins(points, durationS, count, dc);
+  } else bins = [{ index: 0, frequencyHz: 0, peak: Math.abs(dc), rms: Math.abs(dc), phaseRad: dc < 0 ? Math.PI : 0 },
+    ...exactBins(points, durationS, Array.from({ length: count }, (_, i) => i + 1), dc)];
   let retained = 0;
   for (const bin of bins.slice(1)) retained += (acScale ? bin.rms / acScale : 0) ** 2;
   const tolerance = 1e-10 * variance;
@@ -139,12 +162,24 @@ export function analyzeSpectrum(input: SpectrumInput, options: SpectrumOptions =
   const residual = Math.max(0, variance - retained);
   const unresolvedAcRms = acScale * Math.sqrt(residual);
   if (method === 'fft') warnings.push('Unresolved AC RMS is an estimate from sampled coefficients. It is not a strict energy bound.');
+  // The energy balance above uses consecutive harmonics only. The selected orders do not cover every harmonic.
+  let wideBandMaxHz: number | undefined;
+  if (options.wideBand && requested !== 'fft' && acRms > 0) {
+    const wide = wideOrders(points, durationS, count, hi - lo);
+    if (wide.orders.length) {
+      bins = bins.concat(exactBins(points, durationS, wide.orders, dc));
+      wideBandMaxHz = wide.orders.at(-1)! / durationS;
+      warnings.push(`Above harmonic ${count}, the plot uses ${wide.orders.length} selected harmonics with exact PWL Fourier coefficients. Harmonics between them are not listed.`);
+      if (wide.coarse) warnings.push('The selected harmonics are too far apart to show every spectral lobe. Select the inner pattern basis for its individual harmonics.');
+    }
+  }
   let strongestAC: SpectrumBin | null = null;
   for (const bin of bins.slice(1)) if (bin.peak > Math.max(acRms * 1e-12, Number.MIN_VALUE) && (!strongestAC || bin.peak > strongestAC.peak * (1 + 1e-12))) strongestAC = bin;
   const result: Extract<SpectrumResult, { ok: true }> = { ok: true, dc, totalRms, acRms, peakToPeak: hi - lo, bins, strongestAC, method,
-    ...(method === 'fft' ? { sampleCount } : {}), analyzedMaxHz: count / durationS, unresolvedAcRms,
+    ...(method === 'fft' ? { sampleCount } : {}), analyzedMaxHz: count / durationS,
+    ...(wideBandMaxHz === undefined ? {} : { wideBandMaxHz }), unresolvedAcRms,
     durationS, unit: input.unit, basisLabel: input.basisLabel, warnings };
-  const metrics = [dc, totalRms, acRms, result.peakToPeak, result.analyzedMaxHz, unresolvedAcRms, ...bins.flatMap(b => [b.frequencyHz, b.peak, b.rms, b.phaseRad])];
+  const metrics = [dc, totalRms, acRms, result.peakToPeak, result.analyzedMaxHz, wideBandMaxHz ?? 0, unresolvedAcRms, ...bins.flatMap(b => [b.frequencyHz, b.peak, b.rms, b.phaseRad])];
   if (!metrics.every(Number.isFinite)) return fail('The analysis exceeds the finite numeric range. Reduce the signal magnitude or change the source time scale.');
   return result;
 }

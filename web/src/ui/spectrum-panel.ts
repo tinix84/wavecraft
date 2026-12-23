@@ -10,6 +10,7 @@ export type SpectrumSource = {
   proposal: boolean;
   input: (repeatId: string | undefined, level: 'schedule' | 'pattern') => InputResult;
 };
+const SI: [number, string][] = [[1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, '']];
 const fmt = (value: number) => Number(value.toPrecision(7)).toString();
 
 export function mountSpectrumPanel(read: () => SpectrumSource) {
@@ -70,6 +71,7 @@ export function mountSpectrumPanel(read: () => SpectrumSource) {
     if (text !== undefined) node.textContent = text;
     svg.appendChild(node); return node;
   }
+  // Positions in the list of analyzed harmonics, starting at 1. Selected high orders are not consecutive.
   const orders=[1,2];
   let active=0;
   function spectrumPlot() {
@@ -78,7 +80,7 @@ export function mountSpectrumPanel(read: () => SpectrumSource) {
     svg.setAttribute('viewBox','0 0 760 230');
     const bins=result.bins.filter((bin:any)=>bin.index>0);
     if (!bins.length) return;
-    const ceiling=result.analyzedMaxHz;
+    const ceiling=result.wideBandMaxHz??result.analyzedMaxHz;
     const max=Math.max(...bins.map((bin:any)=>bin.peak),1e-30);
     const logX=$('fft-log-x').checked, logY=$('fft-log-y').checked;
     const low=Math.log10(bins[0].frequencyHz), span=Math.log10(ceiling)-low||1;
@@ -88,21 +90,30 @@ export function mountSpectrumPanel(read: () => SpectrumSource) {
     const divisor=ceiling>=1e6?1e6:ceiling>=1e3?1e3:1;
     const hzUnit=divisor===1e6?'MHz':divisor===1e3?'kHz':'Hz';
     const short=(n:number)=>Number(n.toPrecision(4)).toString();
+    const level=(n:number)=>n!==0&&Math.abs(n)<1e-3?Number(n.toPrecision(4)).toExponential():short(n);
+    // Several decades do not fit one unit, so each frequency then has its own prefix.
+    const decades=logX&&span>4;
+    const hzLabel=(hz:number)=>{
+      const [size,prefix]=SI.find(([size])=>hz>=size*(1-1e-9))??[1,''];
+      return short(hz/size)+(prefix?' '+prefix:'');
+    };
+    const ticks:number[]=[];
+    if(decades)for(let d=Math.ceil(low-1e-9);d<=low+span+1e-9;d++)ticks.push(10**d);
+    else for(let i=0;i<=4;i++)ticks.push(logX?10**(low+span*i/4):ceiling*i/4);
     for(let i=0;i<=4;i++){
       const amp=logY?10**(floor+2*i):max*i/4;
-      const hz=logX?10**(low+span*i/4):ceiling*i/4;
       svgNode(svg,'line',{x1:70,x2:735,y1:y(amp),y2:y(amp),stroke:'#34485f'});
-      svgNode(svg,'text',{x:64,y:y(amp)+4,'text-anchor':'end','font-size':11},short(amp));
-      svgNode(svg,'text',{x:x(hz),y:205,'text-anchor':'middle','font-size':11},short(hz/divisor));
+      svgNode(svg,'text',{x:54,y:y(amp)+4,'text-anchor':'end','font-size':11},level(amp));
     }
+    for(const hz of ticks)svgNode(svg,'text',{x:x(hz),y:205,'text-anchor':'middle','font-size':11},decades?hzLabel(hz):short(hz/divisor));
     const points=bins.map((bin:any)=>x(bin.frequencyHz)+','+y(bin.peak));
     svgNode(svg,'polyline',{points:points.join(' '),fill:'none',stroke:'#35dfed','stroke-width':2});
     svgNode(svg,'text',{x:70,y:15,'font-size':12},'Peak amplitude ('+result.unit+') · DC excluded');
-    svgNode(svg,'text',{x:400,y:227,'text-anchor':'middle','font-size':12},'Frequency ('+hzUnit+')');
+    svgNode(svg,'text',{x:400,y:227,'text-anchor':'middle','font-size':12},'Frequency ('+(decades?'Hz':hzUnit)+')');
     const peak=result.strongestAC;
     if(peak){
       svgNode(svg,'circle',{cx:x(peak.frequencyHz),cy:y(peak.peak),r:4,fill:'#ffcb65'});
-      svgNode(svg,'text',{x:Math.min(x(peak.frequencyHz)+14,545),y:Math.max(64,y(peak.peak)-7),'font-size':12},'H'+peak.index+' · '+short(peak.frequencyHz/divisor)+' '+hzUnit+' · '+short(peak.peak)+' '+result.unit);
+      svgNode(svg,'text',{x:Math.min(x(peak.frequencyHz)+14,545),y:Math.max(64,y(peak.peak)-7),'font-size':12},'H'+peak.index+' · '+(decades?hzLabel(peak.frequencyHz)+(peak.frequencyHz<1e3?' ':'')+'Hz':short(peak.frequencyHz/divisor)+' '+hzUnit)+' · '+level(peak.peak)+' '+result.unit);
     }
     const [a,b]=orders.map((order,i)=>{
       orders[i]=Math.min(order,bins.length);
@@ -129,7 +140,7 @@ export function mountSpectrumPanel(read: () => SpectrumSource) {
       const matrix=svg.getScreenCTM(); if(!matrix)return;
       const px=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse()).x;
       const bin=bins.reduce((best:any,next:any)=>Math.abs(x(next.frequencyHz)-px)<Math.abs(x(best.frequencyHz)-px)?next:best);
-      if(orders[active]!==bin.index){orders[active]=bin.index;spectrumPlot();}
+      if(orders[active]!==bins.indexOf(bin)+1){orders[active]=bins.indexOf(bin)+1;spectrumPlot();}
     }
     svg.onpointerdown=(event:PointerEvent)=>{
       if(!event.isPrimary||event.button!==0)return;
@@ -159,7 +170,7 @@ export function mountSpectrumPanel(read: () => SpectrumSource) {
     const r = result, unit = r.unit, strong = r.strongestAC;
     $('spectrum-results').hidden = false;
     $('spectrum-summary').textContent = `DC average: ${fmt(r.dc)} ${unit} · Total RMS: ${fmt(r.totalRms)} ${unit} · AC / ripple RMS: ${fmt(r.acRms)} ${unit} · Input peak-to-peak: ${fmt(r.peakToPeak)} ${unit}.`;
-    $('spectrum-basis-info').textContent = `${r.basisLabel} · ${fmt(r.durationS)} s · ${r.method === 'fft' ? 'FFT numerical estimate' : 'PWL Fourier coefficients'} · Bin spacing ${fmt(1 / r.durationS)} Hz · Highest analyzed frequency ${fmt(r.analyzedMaxHz)} Hz. ${r.method === 'fft' ? `${r.sampleCount} samples · Sample rate ${fmt(r.sampleCount / r.durationS)} Hz · Nyquist ${fmt(r.sampleCount / (2 * r.durationS))} Hz.` : ''} ${strong ? `Strongest analyzed AC component: order ${strong.index}, ${fmt(strong.frequencyHz)} Hz, ${fmt(strong.peak)} ${unit} peak, ${fmt(strong.rms)} ${unit} RMS.` : 'No nonzero AC component in the analyzed band.'}`;
+    $('spectrum-basis-info').textContent = `${r.basisLabel} · ${fmt(r.durationS)} s · ${r.method === 'fft' ? 'FFT numerical estimate' : 'PWL Fourier coefficients'} · Bin spacing ${fmt(1 / r.durationS)} Hz · Highest analyzed frequency ${fmt(r.analyzedMaxHz)} Hz.${r.wideBandMaxHz ? ` Selected harmonics up to ${fmt(r.wideBandMaxHz)} Hz.` : ''} ${r.method === 'fft' ? `${r.sampleCount} samples · Sample rate ${fmt(r.sampleCount / r.durationS)} Hz · Nyquist ${fmt(r.sampleCount / (2 * r.durationS))} Hz.` : ''} ${strong ? `Strongest analyzed AC component: order ${strong.index}, ${fmt(strong.frequencyHz)} Hz, ${fmt(strong.peak)} ${unit} peak, ${fmt(strong.rms)} ${unit} RMS.` : 'No nonzero AC component in the analyzed band.'}`;
     $('spectrum-warnings').textContent = [...r.warnings, `Unresolved input AC RMS above the analyzed band: ${fmt(r.unresolvedAcRms)} ${unit}. The analysis ceiling is not the highest harmonic present.`].join('\n');
     $('spectrum-warnings').className = 'notice';
     spectrumPlot(); table(); $('spectrum-csv').disabled = false;
@@ -175,7 +186,7 @@ export function mountSpectrumPanel(read: () => SpectrumSource) {
       if (!Number.isInteger(count) || count < 1 || count > 2048) throw Error('Enter an integer harmonic count from 1 to 2048.');
       const adapted = state.input($('spectrum-repeat').value || undefined, $('spectrum-basis').value);
       if (!adapted.ok) throw Error(adapted.diagnostics.join('\n'));
-      const analyzed = analyzeSpectrum(adapted.input, { harmonicCount: count, method: $('spectrum-method').value });
+      const analyzed = analyzeSpectrum(adapted.input, { harmonicCount: count, method: $('spectrum-method').value, wideBand: true });
       if (!analyzed.ok) throw Error(analyzed.diagnostics.join('\n'));
       result = analyzed; render();
     } catch (error) { invalidate((error as Error).message); status((error as Error).message, true); }
@@ -183,7 +194,7 @@ export function mountSpectrumPanel(read: () => SpectrumSource) {
   $('spectrum-csv').onclick = () => {
     refresh(); if (!result) return;
     const unit = result.unit;
-    const header = `# Spectrum analysis only; ${result.basisLabel.replace(/[\r\n]/g, ' ')}; ${result.method}\n# Signed DC ${result.dc} ${unit}; duration ${result.durationS} s; finite analyzed band ${result.analyzedMaxHz} Hz\norder,frequency_Hz,peak_${unit},rms_${unit},phase_rad\n`;
+    const header = `# Spectrum analysis only; ${result.basisLabel.replace(/[\r\n]/g, ' ')}; ${result.method}\n# Signed DC ${result.dc} ${unit}; duration ${result.durationS} s; finite analyzed band ${result.analyzedMaxHz} Hz${result.wideBandMaxHz ? `; selected harmonics up to ${result.wideBandMaxHz} Hz` : ''}\norder,frequency_Hz,peak_${unit},rms_${unit},phase_rad\n`;
     const csv = header + result.bins.map((bin: any) => {
       return [bin.index, bin.frequencyHz, bin.peak, bin.rms, bin.phaseRad].join(',');
     }).join('\n') + '\n';
