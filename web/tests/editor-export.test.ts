@@ -129,7 +129,7 @@ test('source drafts and repetition drafts block exports in both modes, including
 test('analysis settings and unapplied semantic proposals leave the selected export byte-identical',async()=>{
   const {get,context}=await editor();get('semantic-sample').value='voltage';get('semantic-load-sample').onclick({});select(get,'pwl-file');
   const source=get('source').value,preview=get('export-preview').textContent,revision=(context as any).WaveSemanticEditor.session.revision;
-  get('spectrum-cutoff').value='25';get('spectrum-cutoff').oninput({});get('spectrum-analyze').onclick({});
+  get('spectrum-count').value='25';get('spectrum-count').oninput({});get('spectrum-analyze').onclick({});
   get('semantic-value').value='3 V';get('semantic-value').oninput({});get('semantic-propose').onclick({});
   assert.equal(get('export-preview').textContent,preview);assert.equal(get('source').value,source);assert.equal((context as any).WaveSemanticEditor.session.revision,revision);
   get('semantic-cancel-edit').onclick({});assert.equal(get('export-preview').textContent,preview);

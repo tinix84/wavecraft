@@ -1,14 +1,47 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
+import { unpackProject } from '../src/project/index.ts';
 
 const editor = new URL('../../prototypes/wavecraft-web-prototype.html', import.meta.url);
+const diskWaveform = `schema: wavecraft/1
+name: Disk waveform
+signal: {dimension: current, initial: 0 A}
+segments:
+  - id: pulse
+    kind: points
+    points:
+      - {id: start, time: 0 us, value: 0 A}
+      - {id: peak, time: 25 us, value: 40 A}
+      - {id: end, time: 100 us, value: 0 A}
+`;
 let browser;
 before(async () => {
   const channel = process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined);
   browser = await chromium.launch({ channel });
 });
 after(async () => browser?.close());
+
+async function openEditor(t) {
+  const page = await browser.newPage({ viewport: { width: 713, height: 1052 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
+  await page.goto(editor.href);
+  return page;
+}
+
+async function loadDisk(page, name, buffer) {
+  const chooser = page.waitForEvent('filechooser');
+  await page.click('#studio-load');
+  await (await chooser).setFiles({ name, mimeType: 'application/yaml', buffer });
+}
+
+async function plots(page) {
+  return Promise.all(['#plot .curve', '#overview-trace', '#spectrum-plot polyline'].map(selector =>
+    page.locator(selector).first().evaluate(el => el.getAttribute('d') || el.getAttribute('points'))));
+}
 
 async function downloadBytes(page, button, activate = selector => page.click(selector)) {
   const pending = page.waitForEvent('download');
@@ -18,6 +51,109 @@ async function downloadBytes(page, button, activate = selector => page.click(sel
   const chunks = [];
   for await (const chunk of await download.createReadStream()) chunks.push(chunk);
   return { name: download.suggestedFilename(), bytes: Buffer.concat(chunks) };
+}
+
+for (const name of ['waveform.yaml', 'waveform.yml']) {
+  test('loading ' + name + ' through the file chooser updates every plot', async t => {
+    const page = await openEditor(t);
+    await page.click('#studio-spectrum > summary');
+    await page.click('#spectrum-analyze');
+    const before = await plots(page);
+    const source = name.endsWith('.yml') ? '\uFEFF' + diskWaveform.replaceAll('\n', '\r\n') : diskWaveform;
+    await loadDisk(page, name, Buffer.from(source));
+    await page.getByRole('heading', { name: 'Disk waveform', exact: true }).waitFor();
+    // HTML textareas normalize CRLF. The portable project must retain the original bytes.
+    assert.equal(await page.inputValue('#source'), source.replaceAll('\r\n', '\n'));
+    const after = await plots(page);
+    after.forEach((value, i) => { assert.ok(value); assert.notEqual(value, before[i]); });
+    assert.match(await page.textContent('#spectrum-basis-info'), /Bin spacing 10000 Hz/);
+    const saved = await downloadBytes(page, '#canvas-save');
+    assert.equal(unpackProject(saved.bytes).source, source);
+  });
+}
+
+test('disk and example loaders produce identical tracking geometry and spectrum', async t => {
+  const page = await openEditor(t);
+  await page.click('.studio-samples summary');
+  await page.selectOption('#library-profile', 'fig3_tracking.yaml');
+  await page.click('#library-open');
+  const expected = await plots(page);
+  const expectedSource = await page.inputValue('#source');
+  await loadDisk(page, 'other.yaml', Buffer.from(diskWaveform));
+  const legacy = await readFile(new URL('../../examples/fig3_tracking.yaml', import.meta.url));
+  await loadDisk(page, 'tracking.yml', legacy);
+  await page.getByRole('heading', { name: 'fig3_tracking', exact: true }).waitFor();
+  assert.equal(await page.inputValue('#source'), expectedSource);
+  assert.deepEqual(await plots(page), expected);
+});
+
+test('a project ZIP preserves YAML and notes and restores plots after another waveform opens', async t => {
+  const page = await openEditor(t);
+  await loadDisk(page, 'waveform.yaml', Buffer.from(diskWaveform));
+  await page.locator('#project-notes').fill('Measured load pulse — portable project');
+  const source = await page.inputValue('#source');
+  const expected = await plots(page);
+  const saved = await downloadBytes(page, '#canvas-save');
+  const snapshot = unpackProject(saved.bytes);
+  assert.equal(snapshot.source, source);
+  assert.equal(snapshot.evidence.notes, 'Measured load pulse — portable project');
+  await page.click('.studio-samples summary');
+  await page.selectOption('#library-profile', 'nvidia_pulse.yaml');
+  await page.click('#library-open');
+  await page.locator('#project-open').setInputFiles({ name: saved.name, mimeType: 'application/zip', buffer: saved.bytes });
+  await page.locator('#project-accept').click();
+  assert.equal(await page.inputValue('#source'), source);
+  assert.equal(await page.inputValue('#project-notes'), snapshot.evidence.notes);
+  assert.deepEqual(await plots(page), expected);
+});
+
+for (const format of ['SVG', 'PNG']) {
+  test(format + ' figure export downloads a valid image of the plotted waveform', async t => {
+    const page = await openEditor(t);
+    await page.click('#studio-export');
+    await page.selectOption('#studio-export-kind', 'figure');
+    await page.selectOption('#studio-figure-format', format);
+    const file = await downloadBytes(page, '#studio-figure-download');
+    if (format === 'SVG') {
+      const xml = file.bytes.toString('utf8');
+      assert.match(xml, /xmlns="http:\/\/www.w3.org\/2000\/svg"/);
+      assert.match(xml, /Time \(µs\)/);
+      assert.match(xml, /class="curve"/);
+      assert.match(xml, /id="measurement-layer"/);
+      assert.doesNotMatch(xml, /class="hit"/);
+    } else {
+      assert.equal(file.bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+      assert.ok(file.bytes.readUInt32BE(16) > 0);
+      assert.ok(file.bytes.readUInt32BE(20) > 0);
+    }
+    assert.ok(file.bytes.length > 1000);
+  });
+}
+
+for (const [scenario, format] of [
+  ['scenario-periodic', 'pwl'], ['scenario-burst', 'pwl'], ['scenario-periodic', 'pwl-file'],
+]) {
+  test(scenario + ' exports the selected SPICE stop time in ' + format, async t => {
+    const page = await openEditor(t);
+    await page.click('.studio-samples summary');
+    await page.click('#' + scenario);
+    await page.locator('#canvas-editing').evaluate(el => { el.open = true; });
+    await page.fill('#simulation-end', '0.00001');
+    await page.click('#studio-export');
+    await page.selectOption('#studio-export-kind', 'simulator');
+    await page.selectOption('#format', format);
+    const file = await downloadBytes(page, '#download');
+    let netlist = file.bytes.toString('utf8');
+    if (format === 'pwl-file') {
+      const { unzipSync } = await import('fflate');
+      const files = unzipSync(file.bytes);
+      const name = Object.keys(files).find(name => name.endsWith('.cir'));
+      assert.ok(name, 'The bundle contains a SPICE netlist');
+      netlist = new TextDecoder().decode(files[name]);
+    }
+    assert.match(netlist, /\.tran 0 0\.00001(?:\r?\n|$)/);
+    assert.match(netlist, /PWL/);
+  });
 }
 
 for (const [device, width, height] of [

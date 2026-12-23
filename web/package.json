@@ -17,7 +17,7 @@
     "package": "node scripts/build.mjs --release",
     "package:proof": "node scripts/build.mjs --proof --release",
     "release": "npm run package",
-    "test:e2e": "node --test tests/insertion.playwright.mjs"
+    "test:e2e": "node --test --test-concurrency=1 tests/*.playwright.mjs"
   },
   "dependencies": {
     "fflate": "0.8.3",
