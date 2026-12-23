@@ -87,6 +87,15 @@ The package keeps the developer bench under `diagnostics\wavecraft-phase1.html`.
 The `latest.json` file in the editor output directory identifies the current package.
 To use a different preview port, run `npm start -- --port=8773`.
 
+### Website
+
+The editor runs entirely in the browser, so a static host is enough.
+Run `npm run site` in `web` to collect the site under `outputs\site`.
+`vercel.json` lets Vercel run the same step from the repository root.
+The site contains the committed prototype. Run `npm run build` and commit the result before publishing source changes.
+Browser recovery is stored per address, so recovery data from the local file does not appear on the website.
+Use the project ZIP to move work between them.
+
 ### Phase 1 browser portability proof
 
 The browser proof tests standalone delivery, local file input, ZIP byte preservation, SVG coordinates, and browser recovery.
