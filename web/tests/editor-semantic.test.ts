@@ -305,22 +305,17 @@ test('inline editor voltage axis and continuous horizon state use the selected s
   assert.match(get('export-preview').textContent,/\n2,0\n$/);
 });
 
-test('inline YAML import shows legacy evidence before an explicit migration command', async () => {
+test('inline YAML import applies a shape-equivalent legacy waveform and refreshes analysis', async () => {
   const {get,context}=await editor();
   get('semantic-sample').value='voltage';get('semantic-load-sample').onclick({});
   const originalSource=get('source').value;
   const legacy=await readFile(new URL('../../tests/fixtures/legacy/inputs/cases/percent.yaml',import.meta.url),'utf8');
   await get('open-file').onchange({target:{files:[new File([legacy],'percent.yaml')],value:'percent.yaml'}});
-  assert.equal(get('source').value,originalSource);
-  assert.equal(get('legacy-preview').hidden,false);
-  assert.equal(get('legacy-original').textContent,legacy);
-  assert.match(get('legacy-differences').textContent,/Shape equivalent: true/);
-  assert.match(get('legacy-differences').textContent,/Legacy points:/);
-  assert.equal(get('apply-migration').disabled,false);
-  get('apply-migration').onclick({});
+  assert.notEqual(get('source').value,originalSource);
+  assert.equal(get('legacy-preview').hidden,true);
   assert.match(get('source').value,/schema: wavecraft\/1/);
   assert.equal((context as any).WaveSemanticEditor.session.result.document.signal.dimension,'current');
-  assert.equal(get('legacy-original').textContent,legacy);
+  assert.equal(get('spectrum-results').hidden,false);
 });
 
 test('YAML file import and untouched source export preserve UTF-8 BOM and CRLF bytes',async()=>{

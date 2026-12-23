@@ -2,16 +2,15 @@ import { expandFinite } from '../semantic/evaluation.ts';
 import type { CompiledRepeat, CompiledWaveform, Point } from '../semantic/types.ts';
 
 export type SpectrumInput = { points: Point[]; durationS: number; periodic: boolean; unit: 'A' | 'V'; basisLabel: string };
-export type SpectrumOptions = { harmonicCount?: number; method?: 'auto' | 'fft' | 'pwl'; cutoffHz?: number };
+export type SpectrumOptions = { harmonicCount?: number; method?: 'auto' | 'fft' | 'pwl' };
 export type SpectrumBin = { index: number; frequencyHz: number; peak: number; rms: number; phaseRad: number };
 type Failure = { ok: false; diagnostics: string[] };
 export type SpectrumInputResult = { ok: true; input: SpectrumInput } | Failure;
-export type FilteredSpectrum = { dc: number; cutoffHz: number; tauS: number; acRmsLower: number; acRmsUpper: number; totalRmsLower: number; totalRmsUpper: number; points: Point[] };
 export type SpectrumResult = Failure | {
   ok: true; dc: number; totalRms: number; acRms: number; peakToPeak: number;
   bins: SpectrumBin[]; strongestAC: SpectrumBin | null; method: 'fft' | 'pwl'; sampleCount?: number;
   analyzedMaxHz: number; unresolvedAcRms: number; durationS: number; unit: 'A' | 'V';
-  basisLabel: string; warnings: string[]; filtered?: FilteredSpectrum;
+  basisLabel: string; warnings: string[];
 };
 const MAX_POINTS = 100_000, MAX_WORK = 4_000_000, MAX_SAMPLES = 65_536;
 const fail = (message: string): Failure => ({ ok: false, diagnostics: [message] });
@@ -86,7 +85,6 @@ export function analyzeSpectrum(input: SpectrumInput, options: SpectrumOptions =
   if (!Number.isSafeInteger(count) || count < 1 || count > 2048) return fail('Use a harmonic count from 1 through 2048.');
   if (!['auto', 'fft', 'pwl'].includes(requested)) return fail('Choose auto, fft, or pwl analysis.');
   if ((input.points.length - 1) * count > MAX_WORK) return fail('The analysis exceeds four million interval-harmonic operations. Reduce the harmonic count or source point count.');
-  if (options.cutoffHz !== undefined && (!Number.isFinite(options.cutoffHz) || options.cutoffHz <= 0 || !Number.isFinite((1 / options.cutoffHz) / (2 * Math.PI)) || (1 / options.cutoffHz) / (2 * Math.PI) <= 0)) return fail('Use a positive finite cutoff frequency with a representable time constant.');
   const { points, durationS } = input;
   let scale = 0, lo = Infinity, hi = -Infinity, minSpan = Infinity;
   for (const [, y] of points) { scale = Math.max(scale, Math.abs(y)); lo = Math.min(lo, y); hi = Math.max(hi, y); }
@@ -117,12 +115,11 @@ export function analyzeSpectrum(input: SpectrumInput, options: SpectrumOptions =
   const warnings: string[] = [];
   // Coherent basis and finite-record interpretation:
   // https://www.analog.com/en/resources/technical-articles/coherent-sampling-vs-window-sampling.html
-  if (!input.periodic) warnings.push('Finite record: bins use its periodic extension. They do not prove physical harmonics. Filter output assumes the record repeats, not a zero-state transient.');
+  if (!input.periodic) warnings.push('Finite record: bins use its periodic extension. They do not prove physical harmonics.');
   const required = Math.max(1024, 8 * durationS / minSpan, 2 * (count + 1));
   const sampleCount = 2 ** Math.ceil(Math.log2(required));
-  let method: 'fft' | 'pwl' = requested === 'pwl' || sampleCount > MAX_SAMPLES || options.cutoffHz !== undefined ? 'pwl' : 'fft';
+  let method: 'fft' | 'pwl' = requested === 'pwl' || sampleCount > MAX_SAMPLES ? 'pwl' : 'fft';
   if (sampleCount > MAX_SAMPLES && requested !== 'pwl') warnings.push('FFT feature sampling exceeds 65536 samples. Exact PWL Fourier coefficients retain the narrow source intervals.');
-  if (options.cutoffHz !== undefined && requested === 'fft') warnings.push('Filter energy bounds require exact PWL Fourier coefficients. The displayed spectrum uses those coefficients.');
   let bins: SpectrumBin[];
   if (method === 'fft') {
     const samples: number[] = []; let j = 1;
@@ -147,25 +144,7 @@ export function analyzeSpectrum(input: SpectrumInput, options: SpectrumOptions =
   const result: Extract<SpectrumResult, { ok: true }> = { ok: true, dc, totalRms, acRms, peakToPeak: hi - lo, bins, strongestAC, method,
     ...(method === 'fft' ? { sampleCount } : {}), analyzedMaxHz: count / durationS, unresolvedAcRms,
     durationS, unit: input.unit, basisLabel: input.basisLabel, warnings };
-  if (options.cutoffHz !== undefined) {
-    // Unity-DC first-order response: H(f) = 1 / (1 + j*f/fc).
-    // Cutoff relation: https://developerhelp.microchip.com/xwiki/bin/view/products/amplifiers-linear/operational-amplifier-ics/introduction/low-pass-filters/
-    const fc = options.cutoffHz, filteredBins = bins.slice(1).map(bin => {
-      const ratio = bin.frequencyHz / fc;
-      return { ...bin, peak: bin.peak / Math.hypot(1, ratio), phaseRad: bin.phaseRad - Math.atan(ratio) };
-    });
-    let energy = 0; for (const bin of filteredBins) energy += (acScale ? bin.peak / Math.SQRT2 / acScale : 0) ** 2;
-    const lower = acScale * Math.sqrt(energy), upper = acScale * Math.sqrt(energy + residual / (1 + (((count + 1) / durationS) / fc) ** 2));
-    const n = Math.min(4096, Math.max(512, 4 * count)), filteredPoints: Point[] = [];
-    for (let i = 0; i <= n; i++) {
-      let y = dc; for (const bin of filteredBins) y += bin.peak * Math.cos(2 * Math.PI * bin.index * (i === n ? 0 : i / n) + bin.phaseRad);
-      filteredPoints.push([i / n * durationS, y]);
-    }
-    result.filtered = { dc, cutoffHz: fc, tauS: (1 / fc) / (2 * Math.PI), acRmsLower: lower, acRmsUpper: upper, totalRmsLower: Math.hypot(dc, lower), totalRmsUpper: Math.hypot(dc, upper), points: filteredPoints };
-    warnings.push('Ideal unity-DC first-order low-pass output uses the signal unit. The plotted cycle is a band-limited periodic prediction. Sampled extrema are not physical ripple bounds.');
-  }
   const metrics = [dc, totalRms, acRms, result.peakToPeak, result.analyzedMaxHz, unresolvedAcRms, ...bins.flatMap(b => [b.frequencyHz, b.peak, b.rms, b.phaseRad])];
-  if (result.filtered) metrics.push(result.filtered.tauS, result.filtered.acRmsUpper, result.filtered.totalRmsUpper, ...result.filtered.points.map(p => p[1]));
   if (!metrics.every(Number.isFinite)) return fail('The analysis exceeds the finite numeric range. Reduce the signal magnitude or change the source time scale.');
   return result;
 }

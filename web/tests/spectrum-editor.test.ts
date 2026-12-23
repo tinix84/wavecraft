@@ -63,13 +63,10 @@ test('initial panel computes exact metrics without changing the editor or wavefo
   assert.match(get('spectrum-summary').textContent,/DC average: .* A · Total RMS: .* A · AC \/ ripple RMS: .* A/);
   assert.match(get('spectrum-warnings').textContent,/periodic extension/i);
   assert.equal(get('spectrum-table').children.length,10);
-  assert.ok(get('spectrum-wave').children.length>0);
   const source=get('source').value, output=get('export-preview').textContent;
-  get('spectrum-cutoff').value='250';get('spectrum-cutoff').oninput({});
+  get('spectrum-count').value='250';get('spectrum-count').oninput({});
   assert.equal(get('spectrum-results').hidden,true);
-  assert.ok(Math.abs(Number(get('spectrum-tau').value)-1/(2*Math.PI*250))<1e-18);
   get('spectrum-analyze').onclick({});
-  assert.match(get('spectrum-filter-summary').textContent,/fc 250 Hz/);
   assert.equal(get('source').value,source);assert.equal(get('export-preview').textContent,output);
   assert.equal((context as any).WaveSemanticEditor.session.revision,0);
   const baseline=await readFile(new URL('../../outputs/fft/baseline/wavecraft-web-prototype.before-fft.html',import.meta.url),'utf8');
@@ -121,16 +118,8 @@ test('semantic full burst and inner pattern use complete compiled bases and disp
   get('discard-text').onclick({});get('source-mode').value='points';get('source-mode').onchange({});assert.equal(get('spectrum-results').hidden,true);
 });
 
-test('filter validation, reciprocal controls and real FFT remain read-only',async()=>{
+test('FFT analysis and harmonic selection remain read-only',async()=>{
   const {get}=await editor(),source=get('source').value,output=get('export-preview').textContent;
-  get('spectrum-tau').value='0.002';get('spectrum-tau').oninput({});
-  assert.ok(Math.abs(Number(get('spectrum-cutoff').value)-1/(2*Math.PI*.002))<1e-12);
-  get('spectrum-analyze').onclick({});assert.match(get('spectrum-filter-summary').textContent,/τ 0\.002 s/);
-  for(const value of ['0','-1','','NaN','1e999']) {
-    get('spectrum-cutoff').value=value;get('spectrum-cutoff').oninput({});get('spectrum-analyze').onclick({});
-    assert.equal(get('spectrum-results').hidden,true);assert.match(get('spectrum-status').textContent,/finite positive/);assert.equal(get('spectrum-csv').disabled,true);
-  }
-  (get('spectrum-filter') as any).checked=false;get('spectrum-filter').onchange({});
   get('spectrum-method').value='fft';get('spectrum-method').onchange({});get('spectrum-analyze').onclick({});
   assert.equal(get('spectrum-results').hidden,false);assert.match(get('spectrum-basis-info').textContent,/FFT numerical estimate/);assert.match(get('spectrum-basis-info').textContent,/samples · Sample rate .* Hz · Nyquist .* Hz/);
   get('spectrum-rows').value='20';get('spectrum-rows').onchange({});assert.equal(get('spectrum-table').children.length,20);
@@ -150,7 +139,7 @@ test('point repetition drafts block analysis until explicit application or resto
   get('repeat-mode').value='periodic';get('repeat-mode').onchange({});assert.equal(get('spectrum-analyze').disabled,true);
 });
 
-test('native point drag and asynchronous project open invalidate results after source commits',async()=>{
+test('point drag invalidates analysis and accepted projects refresh analysis',async()=>{
   const {get}=await editor(),svg=get('plot'),original=get('source').value;
   const hit=svg.children.find(child=>child.getAttribute('data-point')==='2')!;
   hit.dispatch('pointerdown',{pointerId:1,preventDefault(){}});
@@ -161,7 +150,7 @@ test('native point drag and asynchronous project open invalidate results after s
   const project={version:1,name:'Opened constant',units:{time:'us',current:'A'},points:[[0,-3],[100,-3]],maxSlew:null};
   get('open-file').files=[{name:'constant.json',text:async()=>JSON.stringify(project)}];
   await get('open-file').onchange({target:get('open-file')});assert.equal(get('spectrum-results').hidden,false);
-  get('project-accept').onclick({});assert.equal(get('spectrum-results').hidden,true);
+  get('project-accept').onclick({});assert.equal(get('spectrum-results').hidden,false);
   get('spectrum-analyze').onclick({});assert.match(get('spectrum-summary').textContent,/DC average: -3 A · Total RMS: 3 A · AC \/ ripple RMS: 0 A/);
   assert.match(get('spectrum-basis-info').textContent,/No nonzero AC component/);
 });
@@ -169,7 +158,6 @@ test('native point drag and asynchronous project open invalidate results after s
 test('spectrum CSV uses a separate schema and leaves waveform exports unchanged',async()=>{
   const {get,downloads}=await editor(),source=get('source').value,output=get('export-preview').textContent;
   get('spectrum-csv').onclick({});assert.equal(downloads.length,1);
-  const csv=await downloads[0].text();assert.match(csv,/# Spectrum analysis only/);assert.match(csv,/order,frequency_Hz,peak_A,rms_A,phase_rad,filter_gain,filtered_peak_A/);
+  const csv=await downloads[0].text();assert.match(csv,/# Spectrum analysis only/);assert.match(csv,/order,frequency_Hz,peak_A,rms_A,phase_rad/);
   assert.equal(get('source').value,source);assert.equal(get('export-preview').textContent,output);
-  get('spectrum-cutoff').value='3e307';get('spectrum-cutoff').oninput({});assert.ok(Number(get('spectrum-tau').value)>0);get('spectrum-analyze').onclick({});assert.equal(get('spectrum-results').hidden,false);
 });

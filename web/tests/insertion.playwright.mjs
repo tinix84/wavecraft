@@ -11,6 +11,66 @@ before(async () => {
 });
 after(async () => browser?.close());
 
+test('switching YAML examples replaces the project and its frequency readout', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(editor.href);
+  await page.click('#studio-spectrum > summary');
+  for (const [file, title] of [
+    ['fig3_tracking.yaml', 'fig3_tracking'], ['nvidia_pulse.yaml', 'nvidia_gpu_pulse'],
+    ['fig3_mixed.yaml', 'fig3_mixed'], ['infineon_PCIM26_pulse.yaml', 'infineon_data'],
+    ['relative_pulse.yaml', 'relative_pulse'],
+  ]) {
+    await page.click('.studio-samples summary');
+    await page.selectOption('#library-profile', file);
+    await page.click('#library-open');
+    assert.equal(await page.textContent('#wave-title'), title);
+    assert.ok((await page.inputValue('#source')).includes(title));
+    assert.ok(await page.locator('#spectrum-plot polyline').isVisible());
+    assert.match(await page.innerText('#fft-delta'), /Δf/);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('spectrum cursors measure two bins and retain their selection on linear axes', async t => {
+  const page = await browser.newPage({viewport:{width:713,height:1052}});
+  t.after(() => page.close());
+  await page.goto(editor.href);
+  await page.click('#studio-spectrum > summary');
+  await page.click('#spectrum-analyze');
+  const cursor = page.getByRole('slider', {name:'Cursor B harmonic'});
+  await cursor.press('ArrowRight');
+  const readout = page.locator('#fft-delta');
+  const measured = await readout.innerText();
+  assert.match(measured, /H1\s+H3\s+Δf 10000 Hz/);
+  await page.uncheck('#fft-log-x');
+  await page.uncheck('#fft-log-y');
+  assert.equal(await readout.innerText(), measured);
+  await cursor.press('ArrowLeft');
+  await cursor.press('ArrowLeft');
+  assert.match(await readout.innerText(), /H1\s+H1\s+Δf 0 Hz\s+Δpeak 0 A/);
+});
+
+test('opening the tracking YAML example replaces the waveform, overview and spectrum', async t => {
+  const page = await browser.newPage({viewport:{width:713,height:1052}});
+  t.after(() => page.close());
+  await page.goto(editor.href);
+  await page.click('#studio-spectrum > summary');
+  await page.click('#spectrum-analyze');
+  const traces = ['#plot .curve', '#overview-trace', '#spectrum-plot polyline'];
+  const geometry = () => Promise.all(traces.map(selector => page.locator(selector).first()
+    .evaluate(el => el.getAttribute('d') || el.getAttribute('points'))));
+  const before = await geometry();
+  await page.click('.studio-samples summary');
+  await page.selectOption('#library-profile', 'fig3_tracking.yaml');
+  await page.click('#library-open');
+  assert.equal(await page.textContent('#wave-title'), 'fig3_tracking');
+  const after = await geometry();
+  after.forEach((value, i) => { assert.ok(value); assert.notEqual(value, before[i]); });
+});
+
 test('releasing a dragged point preserves the zoom window', async t => {
   const page = await browser.newPage();
   t.after(() => page.close());
@@ -57,12 +117,12 @@ test('point insertion invalidates analysis and refreshes metrics through the com
   const metrics = page.locator('#wave-measurements');
   const previousMetrics = await metrics.innerText();
   await page.click('#insert-confirm');
-  await page.click('#studio-spectrum > summary');
   assert.equal(JSON.parse(await page.inputValue('#source')).points.length, points.length + 1);
   assert.equal(await page.locator('#spectrum-results').isVisible(), false);
   assert.equal(await page.locator('#spectrum-csv').isDisabled(), true);
   assert.notEqual(await metrics.innerText(), previousMetrics);
   assert.match(await metrics.innerText(), /80\.113 A/);
+  await page.click('#studio-spectrum > summary');
   await page.click('#spectrum-analyze');
   assert.equal(await page.locator('#spectrum-results').isVisible(), true);
   assert.match(await page.locator('#spectrum-summary').textContent(), /DC average: 80\.1125 A/);

@@ -687,6 +687,36 @@ export function mountSemanticEditor(point: { sync: () => void; preview: () => vo
     $('apply-migration').disabled=!migration.candidate?.ok || !migration.shapeEquivalent;
     message('global-message','Legacy YAML preview only. Review the original, warnings, points, candidate, and differences before applying.');
   }
+  function updateLoadedPlots() {
+    spectrumRefresh();
+    $('spectrum-analyze').click();
+    projectControls?.changed();
+  }
+  function openWaveform(text:string) {
+    let sourceText=text;
+    if(!compileYaml(text).ok && !/^\s*schema\s*:/m.test(text)){
+      const migration=previewLegacyMigration(text);
+      if(!migration.shapeEquivalent || !migration.candidateSource){
+        showMigration(text);
+        return;
+      }
+      sourceText=migration.candidateSource;
+    }
+    $('legacy-preview').hidden=true;
+    $('simulation-end').value='';
+    $('semantic-horizon').value='';
+    semanticMode(sourceText);
+    updateLoadedPlots();
+  }
+  $('library-open').onclick=()=>{
+    if(!canSwitch())return;
+    const text=WAVEFORM_EXAMPLES[$('library-profile').value];
+    if(!text)return;
+    ++sourceOpenGeneration;
+    projectControls?.reserve();
+    openWaveform(text);
+    $('library-open').closest('details').open=false;
+  };
   $('open-file').onchange=async(event:any)=>{
     const file=event.target.files[0];if(!file)return;
     if(!canSwitch()){event.target.value='';return;}
@@ -705,8 +735,8 @@ export function mountSemanticEditor(point: { sync: () => void; preview: () => vo
         digitize.offerCSV(text,file.name,csvTicket);
         message('global-message','CSV candidate opened in Trace an image. Confirm its columns and units before reconstruction.');
       } else if(/\.ya?ml$/.test(lower)) {
-        const result=compileYaml(text);
-        if(result.ok || /^\s*schema\s*:/m.test(text)) semanticMode(text); else {showMigration(text);migrationTicket=projectTicket?.ticket;}
+        openWaveform(text);
+        if(!$('legacy-preview').hidden)migrationTicket=projectTicket?.ticket;
       } else if(lower.endsWith('.json')) {
         const project=JSON.parse(text.replace(/^\uFEFF/,''));
         if(projectControls) {
@@ -825,6 +855,7 @@ export function mountSemanticEditor(point: { sync: () => void; preview: () => vo
           $('project-notes').value=snapshot.evidence.notes||'';
           projectNotesPresent=Object.hasOwn(snapshot.evidence,'notes');
           render();
+          updateLoadedPlots();
         };
       },
       restoreDraft:draft=>{

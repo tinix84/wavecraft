@@ -15,10 +15,9 @@ function input(result: ReturnType<typeof pointSpectrumInput>) { assert.equal(res
 
 test('constant signed DC retains its sign, zero AC, and unity filter DC without mutation', () => {
   const source = basis([[0, -12], [1, -12]]), before = JSON.stringify(source);
-  const result = spectrum(source, { cutoffHz: 2 });
+  const result = spectrum(source);
   close(result.dc, -12); close(result.totalRms, 12); close(result.acRms, 0); close(result.peakToPeak, 0);
-  assert.equal(result.strongestAC, null); close(result.filtered!.dc, -12);
-  close(result.filtered!.acRmsUpper, 0); assert.ok(result.filtered!.points.every(p => p[1] === -12));
+  assert.equal(result.strongestAC, null);
   assert.equal(JSON.stringify(source), before);
 });
 
@@ -70,24 +69,6 @@ test('guarded automatic FFT exposes its estimates and keeps exact source metrics
   close(result.bins[1].peak, 8 / Math.PI ** 2, 1e-5); assert.ok(result.warnings.some(w => w.includes('numerical estimates')));
 });
 
-test('low-pass fundamental has cutoff gain, lag, and preserved DC', () => {
-  // A retained triangle fundamental is exactly A*cos(2*pi*t). This isolates H(f).
-  const result = spectrum(basis([[0, 5], [.5, 1], [1, 5]]), { method: 'pwl', harmonicCount: 1, cutoffHz: 1 });
-  const filter = result.filtered!, amplitude = 16 / Math.PI ** 2;
-  close(filter.dc, 3); close(filter.tauS, 1 / (2 * Math.PI));
-  close(filter.acRmsLower, amplitude / 2);
-  for (const [t, y] of filter.points) close(y, 3 + amplitude / Math.SQRT2 * Math.cos(2 * Math.PI * t - Math.PI / 4));
-});
-
-test('truncated filter energy encloses independently summed triangle response', () => {
-  const result = spectrum(basis([[0, 1], [.5, -1], [1, 1]]), { harmonicCount: 3, cutoffHz: 2 });
-  let energy = 0;
-  for (let k = 1; k < 10000; k += 2) energy += (8 / (Math.PI ** 2 * k ** 2)) ** 2 / (2 * (1 + (k / 2) ** 2));
-  const actual = Math.sqrt(energy), filter = result.filtered!;
-  assert.ok(filter.acRmsLower <= actual); assert.ok(filter.acRmsUpper >= actual);
-  assert.ok(filter.acRmsUpper < result.acRms);
-});
-
 test('point burst retains all twenty two-pulse patterns and long outer idle', () => {
   const project = { points: [[0, 0], [.1, 6], [.2, 0], [.3, 6], [.4, 0]] as Point[], repetition: { mode: 'burst' as const, periodUs: 1, count: 20, burstPeriodUs: 1e6 } };
   const before = JSON.stringify(project), source = input(pointSpectrumInput(project));
@@ -121,14 +102,14 @@ test('semantic finite records include prefix and suffix instead of silently sele
 });
 
 test('finite records expose periodic-extension assumptions', () => {
-  const result = spectrum(basis([[0, 0], [1, 1]], false), { cutoffHz: 1 });
-  assert.ok(result.warnings.some(w => w.includes('Finite record'))); assert.ok(result.warnings.some(w => w.includes('not a zero-state transient')));
+  const result = spectrum(basis([[0, 0], [1, 1]], false));
+  assert.ok(result.warnings.some(w => w.includes('Finite record')));
 });
 
 test('invalid coverage, finite values, options, and work limits produce diagnostics', () => {
   const valid = basis([[0, 0], [1, 1]]);
   for (const source of [{ ...valid, durationS: 0 }, { ...valid, points: [[.1, 0], [1, 1]] }, { ...valid, points: [[0, NaN], [1, 1]] }, { ...valid, points: [[0, 0], [0, 1], [1, 1]] }]) assert.equal(analyzeSpectrum(source as SpectrumInput).ok, false);
-  for (const options of [{ harmonicCount: 0 }, { harmonicCount: 2049 }, { cutoffHz: -1 }, { cutoffHz: Infinity }]) assert.equal(analyzeSpectrum(valid, options).ok, false);
+  for (const options of [{ harmonicCount: 0 }, { harmonicCount: 2049 }]) assert.equal(analyzeSpectrum(valid, options).ok, false);
   const huge = basis(Array.from({ length: 2001 }, (_, j) => [j / 2000, j % 2]));
   const limited = analyzeSpectrum(huge, { harmonicCount: 2048 }); assert.equal(limited.ok, false);
   if (!limited.ok) assert.match(limited.diagnostics[0], /four million/);
