@@ -371,7 +371,8 @@ test('point burst overview shows ten patterns, the idle gap, and the second burs
   get('source').value=JSON.stringify(project);get('source').oninput({});get('apply-text').onclick({});
   const overview=get('burst-overview');
   assert.equal(overview.hasAttribute('hidden'),false,'SVG visibility uses its actual attribute.');
-  assert.equal(risingPoints(curvePoints(get('repeat-plot'))).length,10);
+  const trace=[...get('overview-trace').attrs.d.matchAll(/[ML]([\d.]+) ([\d.]+)/g)].map(m=>[Number(m[1]),Number(m[2])]);
+  assert.equal(risingPoints(trace).length,10,'Full waveform shows every pattern of the burst.');
   const points=curvePoints(overview),rises=risingPoints(points);
   assert.equal(rises.length,20);
   assert.ok(Math.abs((rises[0][0]-50)/630*.2-.000018)<1e-12);

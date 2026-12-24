@@ -115,3 +115,30 @@ test('invalid coverage, finite values, options, and work limits produce diagnost
   if (!limited.ok) assert.match(limited.diagnostics[0], /four million/);
   assert.equal(pointSpectrumInput({ points: [[0, 0], [1, 0]], repetition: { mode: 'burst', periodUs: 1, count: 100001, burstPeriodUs: 1e6 } }).ok, false);
 });
+
+test('wide band follows a sparse burst past its edge corner with exact selected harmonics', () => {
+  const burst = (count: number) => input(pointSpectrumInput({ points: [[0, 0], [.1, 0], [.2, 1], [.5, 1], [.6, 0]], repetition: { mode: 'burst', periodUs: 1, count, burstPeriodUs: 1e6 } }));
+  const source = burst(10), narrow = spectrum(source), wide = spectrum(source, { wideBand: true });
+  assert.equal(narrow.wideBandMaxHz, undefined); assert.equal(narrow.bins.length, 257);
+  close(wide.wideBandMaxHz!, 4e7); assert.ok(wide.bins.length <= 8192 + 257);
+  assert.deepEqual(wide.bins.slice(0, 257), narrow.bins); assert.equal(wide.unresolvedAcRms, narrow.unresolvedAcRms);
+  // Trapezoid transform times the ten-pulse array factor. This does not use the interval integrals.
+  const sinc = (v: number) => v ? Math.sin(Math.PI * v) / (Math.PI * v) : 1;
+  let previous = 0;
+  for (const { index, frequencyHz: f, peak } of wide.bins.slice(1)) {
+    assert.ok(Number.isSafeInteger(index) && index > previous); previous = index;
+    const spacing = Math.sin(Math.PI * f * 1e-6);
+    const array = Math.abs(spacing) < 1e-6 ? 10 : Math.abs(Math.sin(Math.PI * f * 1e-5) / spacing);
+    assert.ok(Math.abs(peak - .8e-6 * Math.abs(sinc(f * .4e-6) * sinc(f * .1e-6)) * array) < 1e-15);
+  }
+  // Every lobe around the 1 MHz pulse rate has several selected harmonics.
+  assert.ok(wide.bins.filter(b => b.frequencyHz > .95e6 && b.frequencyHz < 1.05e6).length >= 7);
+  assert.ok(spectrum(burst(1000), { wideBand: true }).warnings.some(w => w.includes('too far apart')));
+});
+
+test('wide band adds nothing when the harmonics reach the edges, the signal is constant, or FFT is explicit', () => {
+  const pulse = basis([[0, 0], [.1, 6], [.3, 6], [.4, 0], [1, 0]]);
+  assert.equal(spectrum(pulse, { wideBand: true }).wideBandMaxHz, undefined);
+  assert.equal(spectrum(basis([[0, 5], [1e-9, 5], [1, 5]]), { wideBand: true }).wideBandMaxHz, undefined);
+  assert.equal(spectrum(basis([[0, 0], [1e-4, 1], [1, 0]]), { wideBand: true, method: 'fft' }).wideBandMaxHz, undefined);
+});

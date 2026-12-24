@@ -92,6 +92,18 @@ export function localDetail(compiled: CompiledWaveform) {
   return expandFinite(compiled, {horizonS, maxPoints: 10000});
 }
 
+// The complete signal, or a shorter local detail when it exceeds the preview point budget.
+function fullDetail(compiled: CompiledWaveform) {
+  const repeat = compiled.nodes.find(n => n.kind === 'repeat');
+  if (repeat?.kind === 'repeat' && repeat.count !== 'continuous') {
+    // An outer burst period can hold a long idle time, so show one burst without it.
+    const horizonS = repeat.outer ? Math.min(compiled.durationS, repeat.timing.startS + (repeat.count - 1) * repeat.periodS + repeat.patternDurationS) : compiled.durationS;
+    const full = expandFinite(compiled, {horizonS, maxPoints: 10000});
+    if (full.ok) return full;
+  }
+  return localDetail(compiled);
+}
+
 export function mountSemanticEditor(point: { sync: () => void; preview: () => void; isDirty: () => boolean; subscribe?: (changed: () => void) => void; project?: any }) {
   const $ = (id: string) => document.getElementById(id) as any;
   if (!$('source-mode')) return;
@@ -396,8 +408,10 @@ export function mountSemanticEditor(point: { sync: () => void; preview: () => vo
     const compiled = session.result!.compiled, leaves: {leaf:any,offset:number}[] = [];
     for (const node of compiled.nodes) {
       if (node.kind === 'repeat') {
-        const count = Math.min(node.count === 'continuous' ? 3 : node.count,10);
-        for (let i=0;i<count;i++) for (const leaf of node.pattern) leaves.push({leaf,offset:node.timing.startS+i*node.periodS});
+        // Handles follow the visible window, on at most ten patterns.
+        const total = node.count === 'continuous' ? 3 : node.count;
+        const first = Math.max(0,Math.min(total-1,Math.floor((viewport.timeMinS-node.timing.startS)/node.periodS)));
+        for (let i=first;i<Math.min(total,first+10);i++) for (const leaf of node.pattern) leaves.push({leaf,offset:node.timing.startS+i*node.periodS});
       } else leaves.push({leaf:node,offset:0});
     }
     const corners = new Set<string>();
@@ -440,7 +454,7 @@ export function mountSemanticEditor(point: { sync: () => void; preview: () => vo
       $('semantic-timing').textContent=''; $('repeat-preview').hidden=true; $('burst-overview').toggleAttribute('hidden',true);
       return;
     }
-    const compiled = session.result.compiled, detail = localDetail(compiled);
+    const compiled = session.result.compiled, detail = fullDetail(compiled);
     if (!detail.ok) {
       (globalThis as any).studioMeasure?.();
       (globalThis as any).studioOverview?.();
@@ -454,7 +468,7 @@ export function mountSemanticEditor(point: { sync: () => void; preview: () => vo
     }
     message('plot-message','Select a segment or compiled corner. Preview a semantic edit, then apply it. Dashed geometry follows its owning source segment.');
     if(viewportRevision!==session.revision) {
-      try {viewport=fitViewport(detail.points);viewportRevision=session.revision;}
+      try {const start=localDetail(compiled);viewport=fitViewport(start.ok?start.points:detail.points);viewportRevision=session.revision;}
       catch(error) {$('plot').querySelectorAll(':scope > :not(title):not(desc)').forEach((el:any)=>el.remove());message('plot-message',(error as Error).message,true);return;}
     }
     const scales = drawPoints($('plot'),detail.points,$('plot').clientHeight || 360, compiled.dimension === 'voltage' ? 'Voltage (V)' : 'Current (A)',viewport);
@@ -491,8 +505,7 @@ export function mountSemanticEditor(point: { sync: () => void; preview: () => vo
     $('repeat-preview').hidden = !repeat;
     $('burst-overview').toggleAttribute('hidden', !(repeat?.kind === 'repeat' && repeat.outer));
     if (repeat?.kind === 'repeat') {
-      drawPoints($('repeat-plot'),detail.points,150,compiled.dimension === 'voltage' ? 'Voltage (V)' : 'Current (A)');
-      $('repeat-summary').textContent = `${detail.horizonS < compiled.durationS ? 'Clipped local preview' : 'Local preview'}: ${display(detail.horizonS)} s. ${repeat.count} patterns; period ${display(repeat.periodS)} s. YAML owns repetition.`;
+      $('repeat-summary').textContent = `Shown above: ${display(detail.horizonS)} s. ${repeat.count} patterns; period ${display(repeat.periodS)} s. YAML owns repetition.`;
       if (repeat.outer) {
         const target = $('burst-overview'), bursts = repeat.outer.count === 'continuous' ? 2 : Math.min(2, repeat.outer.count);
         const end = repeat.timing.startS + bursts * repeat.outer.periodS;
@@ -510,7 +523,7 @@ export function mountSemanticEditor(point: { sync: () => void; preview: () => vo
             append(target,'line',{x1:px,y1:10,x2:px,y2:72,stroke:'#cad6da'});
             append(target,'text',{x:px,y:92,'text-anchor':'middle','font-size':12},`${display(start)} s`);
           }
-          $('repeat-summary').textContent += ` Burst timing: ${repeat.count} patterns every ${display(repeat.outer.periodS)} s; ${bursts} burst${bursts===1?'':'s'} shown at the actual time scale. Active span ${display(repeat.activeSpanS)} s. The local detail shows individual patterns.`;
+          $('repeat-summary').textContent += ` Burst timing: ${repeat.count} patterns every ${display(repeat.outer.periodS)} s; ${bursts} burst${bursts===1?'':'s'} shown at the actual time scale. Active span ${display(repeat.activeSpanS)} s.`;
         }
       }
     }

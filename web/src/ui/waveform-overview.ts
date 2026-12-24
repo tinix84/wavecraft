@@ -13,6 +13,7 @@ export function mountOverview() {
   const lastField = document.getElementById('overview-last') as HTMLInputElement;
   const trace = document.getElementById('overview-trace')!;
   const windowBox = document.getElementById('overview-window')!;
+  const before = document.getElementById('overview-before')!, after = document.getElementById('overview-after')!;
   const handles = ['overview-start','overview-end'].map(id => document.getElementById(id)!);
   const rangeLabel = document.getElementById('overview-range')!;
   let frame: Frame | undefined;
@@ -20,6 +21,8 @@ export function mountOverview() {
   let drag: { mode: 'left' | 'right' | 'move'; origin: number; first: number; last: number; id: number } | undefined;
   const clamp = (v: number, a: number, b: number) => Math.max(a,Math.min(b,v));
   const display = (value: number) => Number(value.toPrecision(8)).toString();
+
+  const brief = (value: number) => Number(value.toPrecision(4)).toString();
 
   function render(next?: Frame) {
     frame = next;
@@ -35,8 +38,10 @@ export function mountOverview() {
     trace.setAttribute('d',path);
     const first = clamp(next.first,0,end), last = clamp(next.last,0,end);
     firstField.value = display(first); lastField.value = display(last);
-    rangeLabel.textContent = '0 – '+display(end)+' µs';
+    rangeLabel.textContent = first > 0 || last < end ? 'Zoom '+brief(first)+' – '+brief(last)+' of '+brief(end)+' µs' : '0 – '+brief(end)+' µs';
     const x1=first/end*1000, x2=last/end*1000;
+    before.setAttribute('width',String(x1));
+    after.setAttribute('x',String(x2)); after.setAttribute('width',String(1000-x2));
     windowBox.setAttribute('x',String(x1)); windowBox.setAttribute('width',String(x2-x1));
     handles.forEach((handle,i) => {
       const x = String(i ? x2 : x1);
@@ -51,9 +56,11 @@ export function mountOverview() {
     if (!frame || !event.isPrimary || event.button !== 0) return;
     const time = timeAt(event);
     const first = clamp(frame.first,0,end), last = clamp(frame.last,0,end);
-    const tolerance = 12/svg.getBoundingClientRect().width*end;
+    // Keep the middle of a narrow window draggable: an edge reaches at most a quarter of the way in.
+    const perPixel = end/svg.getBoundingClientRect().width, inside = time > first && time < last;
+    const tolerance = inside ? Math.min(12*perPixel,(last-first)/4) : 12*perPixel;
     const nearest = Math.min(Math.abs(time-first),Math.abs(time-last));
-    const mode = !event.shiftKey && nearest <= tolerance ? (Math.abs(time-first)<=Math.abs(time-last) ? 'left':'right') : 'move';
+    const mode = !event.shiftKey && nearest <= tolerance && last-first >= 8*perPixel ? (Math.abs(time-first)<=Math.abs(time-last) ? 'left':'right') : 'move';
     const outside = time < first || time > last;
     const origin = mode === 'move' && outside ? (first+last)/2 : time;
     drag = {mode,origin,first,last,id:event.pointerId};
