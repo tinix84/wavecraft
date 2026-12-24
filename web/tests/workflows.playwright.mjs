@@ -90,6 +90,46 @@ test('burst spectrum reaches the pulse frequencies and its cursor follows them',
   assert.ok(Math.abs(order - 1e6) < 5e4, 'Cursor B is on harmonic ' + order);
 });
 
+test('full waveform shows the whole burst and its window explores and edits any pattern', async t => {
+  const page = await openEditor(t);
+  await page.click('.studio-samples summary');
+  await page.click('#scenario-burst');
+  const overview = page.locator('#studio-overview');
+  const pulses = await page.locator('#overview-trace').evaluate(el => {
+    const levels = [...el.getAttribute('d').matchAll(/[ML]([\d.]+) ([\d.]+)/g)].map(m => Number(m[2]));
+    return levels.filter((y, i) => i && y < levels[i - 1]).length;
+  });
+  assert.equal(pulses, 10);
+  await overview.scrollIntoViewIfNeeded();
+  const box = await overview.boundingBox(), lens = await page.locator('#overview-window').boundingBox();
+  assert.ok(lens.width < box.width / 8, 'The window starts on the first pattern.');
+  // Drag the narrow window by its middle to the seventh pattern, which starts at 6 us.
+  const middle = box.y + box.height / 2;
+  await page.mouse.move(lens.x + lens.width / 2, middle);
+  await page.mouse.down();
+  await page.mouse.move(lens.x + lens.width / 2 + 6 / 9.6 * box.width, middle, { steps: 6 });
+  await page.mouse.up();
+  const zoom = async () => [Number(await page.inputValue('#overview-first')), Number(await page.inputValue('#overview-last'))];
+  const range = await zoom();
+  assert.ok(Math.abs(range[0] - 6) < .05 && Math.abs(range[1] - range[0] - 1.06) < 1e-6, 'Window: ' + range);
+  // Editing the seventh pattern changes the shared pattern and keeps the window.
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  const handle = page.locator('#plot [data-point="2"][data-copy="6"]');
+  await handle.scrollIntoViewIfNeeded();
+  const before = JSON.parse(await page.inputValue('#source')).points, start = await handle.boundingBox();
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(start.x + start.width / 2 + 20, start.y + start.height / 2 + 40, { steps: 5 });
+  await page.mouse.up();
+  const after = JSON.parse(await page.inputValue('#source')).points;
+  assert.ok(after[2][0] > before[2][0] && after[2][0] < before[3][0], 'Time: ' + after[2][0]);
+  assert.ok(after[2][1] < before[2][1]);
+  assert.deepEqual(after.filter((_, i) => i !== 2), before.filter((_, i) => i !== 2));
+  assert.deepEqual(await zoom(), range);
+  await page.getByRole('button', { name: 'Fit', exact: true }).first().click();
+  assert.deepEqual(await zoom(), [0, 9.6]);
+});
+
 test('disk and example loaders produce identical tracking geometry and spectrum', async t => {
   const page = await openEditor(t);
   await page.click('.studio-samples summary');
